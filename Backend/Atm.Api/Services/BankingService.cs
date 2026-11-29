@@ -102,5 +102,7 @@ public class BankingService(AppDbContext db)
 
     private static LedgerEntryDto ToDto(LedgerEntry entry) =>
         new(entry.Id, entry.Type.ToString(), Money.FromCents(entry.AmountCents),
-            Money.FromCents(entry.BalanceAfterCents), entry.TransferId, entry.CreatedAt);
+            Money.FromCents(entry.BalanceAfterCents), entry.TransferId,
+            // Stored as UTC, but SQLite returns Kind=Unspecified; mark it so JSON carries the "Z".
+            DateTime.SpecifyKind(entry.CreatedAt, DateTimeKind.Utc));
 }

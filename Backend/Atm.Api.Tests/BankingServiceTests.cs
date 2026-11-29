@@ -160,6 +160,17 @@ public class BankingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task History_ReturnsTimestampsMarkedAsUtc()
+    {
+        await Service().DepositAsync(Checking, 1m);
+
+        var entry = Assert.Single(await Service().GetHistoryAsync(Checking, limit: 1));
+
+        // SQLite returns DateTime as Unspecified; without the UTC marker clients would read it as local time.
+        Assert.Equal(DateTimeKind.Utc, entry.CreatedAt.Kind);
+    }
+
+    [Fact]
     public async Task GetAccounts_ReturnsBothAccountsInDollars()
     {
         var accounts = await Service().GetAccountsAsync();
