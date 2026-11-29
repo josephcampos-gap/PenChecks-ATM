@@ -1,0 +1,7 @@
+# Local planning and AI-workflow docs (not part of the submission)
+docs/superpowers/
+docs/kickoff-prompt.md
+
+# .NET build output
+bin/
+obj/

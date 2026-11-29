@@ -1,0 +1,28 @@
+using Atm.Api.Data;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace Atm.Api.Tests;
+
+// A real SQLite file per test (not in-memory) so locking and transactions behave as in the app.
+public sealed class TestDatabase : IDisposable
+{
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"atm-test-{Guid.NewGuid():N}.db");
+
+    public TestDatabase(int busyTimeoutSeconds = 30)
+    {
+        ConnectionString = $"Data Source={_path};Default Timeout={busyTimeoutSeconds}";
+    }
+
+    public string ConnectionString { get; }
+
+    public AppDbContext CreateContext() =>
+        new(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(ConnectionString).Options);
+
+    public void Dispose()
+    {
+        // Pooled connections keep the file open on Windows, so release them before deleting.
+        SqliteConnection.ClearAllPools();
+        File.Delete(_path);
+    }
+}
