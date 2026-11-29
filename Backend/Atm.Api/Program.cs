@@ -58,13 +58,15 @@ app.UseExceptionHandler();
 // Errors that are not exceptions (unknown route, wrong method) also come back as ProblemDetails.
 app.UseStatusCodePages();
 
+// Before Swagger UI so that every route, including the Development docs, is HTTPS-only.
+app.UseHttpsRedirection();
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
     app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "ATM API v1"));
 }
 
-app.UseHttpsRedirection();
 app.UseCors(FrontendCorsPolicy);
 app.MapControllers();
 
