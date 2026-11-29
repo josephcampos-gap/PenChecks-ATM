@@ -1,0 +1,15 @@
+# Local planning and AI-workflow docs (not part of the submission)
+docs/superpowers/
+docs/kickoff-prompt.md
+
+# Local preview/launch config for Claude Code
+.claude/launch.json
+
+# .NET build output
+bin/
+obj/
+
+# Local SQLite database (created on startup)
+*.db
+*.db-shm
+*.db-wal
