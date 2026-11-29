@@ -15,6 +15,13 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("Atm")));
 builder.Services.AddScoped<BankingService>();
 
+// Only the SPA's origin may call the API from a browser.
+const string FrontendCorsPolicy = "Frontend";
+builder.Services.AddCors(options => options.AddPolicy(FrontendCorsPolicy, policy => policy
+    .WithOrigins(builder.Configuration["Cors:FrontendOrigin"]!)
+    .WithMethods("GET", "POST")
+    .WithHeaders("Content-Type")));
+
 var app = builder.Build();
 
 // Create or upgrade the SQLite file on startup so `dotnet run` is the only setup step.
@@ -34,6 +41,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseCors(FrontendCorsPolicy);
 app.MapControllers();
 
 app.Run();
