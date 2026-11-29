@@ -1,4 +1,5 @@
 using Atm.Api.Data;
+using Atm.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -7,6 +8,7 @@ builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("Atm")));
+builder.Services.AddScoped<BankingService>();
 
 var app = builder.Build();
 

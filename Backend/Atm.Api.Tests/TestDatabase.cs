@@ -1,6 +1,7 @@
 using Atm.Api.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Atm.Api.Tests;
 
@@ -20,8 +21,11 @@ public sealed class TestDatabase : IDisposable
 
     public string ConnectionString { get; }
 
-    public AppDbContext CreateContext() =>
-        new(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(ConnectionString).Options);
+    public AppDbContext CreateContext(params IInterceptor[] interceptors) =>
+        new(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(ConnectionString)
+            .AddInterceptors(interceptors)
+            .Options);
 
     public void Dispose()
     {
