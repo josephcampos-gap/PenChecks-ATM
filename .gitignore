@@ -5,3 +5,8 @@ docs/kickoff-prompt.md
 # .NET build output
 bin/
 obj/
+
+# Local SQLite database (created on startup)
+*.db
+*.db-shm
+*.db-wal

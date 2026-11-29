@@ -12,6 +12,10 @@ public sealed class TestDatabase : IDisposable
     public TestDatabase(int busyTimeoutSeconds = 30)
     {
         ConnectionString = $"Data Source={_path};Default Timeout={busyTimeoutSeconds}";
+
+        // Same migrations the app applies at startup, so tests run against the real schema and seed.
+        using var context = CreateContext();
+        context.Database.Migrate();
     }
 
     public string ConnectionString { get; }
