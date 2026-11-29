@@ -30,6 +30,30 @@ using (var scope = app.Services.CreateScope())
     scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
 }
 
+// Security headers on every response. Added in OnStarting because the exception handler
+// clears headers when it rewrites an error response; this runs just before the response is sent.
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers.XFrameOptions = "DENY";
+        headers["Referrer-Policy"] = "no-referrer";
+        // The API serves JSON only, so nothing may load. Swagger UI (Development only) is an HTML page and is exempt.
+        if (!context.Request.Path.StartsWithSegments("/swagger"))
+            headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'";
+        return Task.CompletedTask;
+    });
+    await next();
+});
+
+if (!app.Environment.IsDevelopment())
+{
+    // Tells browsers to use HTTPS only for this host. Skipped locally so it does not stick to localhost.
+    app.UseHsts();
+}
+
 app.UseExceptionHandler();
 // Errors that are not exceptions (unknown route, wrong method) also come back as ProblemDetails.
 app.UseStatusCodePages();
