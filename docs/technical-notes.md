@@ -25,15 +25,47 @@ Controllers (`Controllers/`)
 
 
 Service (`Services/BankingService.cs`)
-- TODO(owner): one paragraph.
-- All money rules and all transactions live here; returns DTOs.
+- `BankingService` owns every money rule and every transaction. For each operation it validates the amount, opens the transaction, loads the account(s), checks the rules, updates the balances, appends the ledger rows and commits. It returns DTOs, so entities never leave the service. It is registered as scoped, so every request gets its own `DbContext`; requests are kept apart by the database write lock, not by shared state in the service.
+- Business-rule failures are thrown as domain exceptions (`InvalidAmountException`, `AccountNotFoundException`, `InsufficientFundsException`, `SameAccountTransferException`) that know nothing about HTTP.
+- Amount rules live in `Money`, which also converts between decimal dollars and whole cents. The cap is checked before multiplying by 100, so a huge value cannot overflow before it is rejected.
+<!-- TODO(owner): review wording. -->
+
 
 Persistence (`Data/AppDbContext.cs`, `Domain/`)
-- TODO(owner): one paragraph.
-- Entities `Account` and `LedgerEntry`; migrations applied on startup.
+- `AppDbContext` is the only code that knows about the database. It defines two entities, `Account` (name and balance in whole cents) and `LedgerEntry` (one row per movement), and puts the safety rules in the schema: `CHECK (BalanceCents >= 0)`, a foreign key from each ledger row to its account that cannot cascade deletes, and an index on `(AccountId, Id)` that serves the history query. The ledger `Type` is stored as text so it is readable in a database browser.
+- Migrations are applied automatically at startup, so `dotnet run` creates and seeds `atm.db` on a fresh checkout (a deploy step in production; see the production list). The two accounts are seeded with a fixed timestamp so the migration does not change on every build.
+
+Database diagram (the whole schema is these two tables):
+
+```mermaid
+erDiagram
+    Account ||--o{ LedgerEntry : "has"
+
+    Account {
+        int Id PK
+        string Name "max 50 characters"
+        long BalanceCents "CHECK BalanceCents >= 0"
+        datetime CreatedAt "UTC"
+    }
+
+    LedgerEntry {
+        long Id PK "history is ordered by this"
+        int AccountId FK "index on AccountId, Id"
+        string Type "Deposit, Withdrawal, TransferIn or TransferOut"
+        long AmountCents "always positive"
+        long BalanceAfterCents "balance right after this movement"
+        guid TransferId "nullable, shared by the two rows of a transfer, not a foreign key"
+        datetime CreatedAt "UTC"
+    }
+```
+
+<!-- TODO(owner): review wording. -->
+
 
 Errors (`Errors/BankingExceptionHandler.cs`)
-- TODO(owner): one paragraph.
+- `BankingExceptionHandler` is the single place where exceptions become HTTP responses, written as RFC 9457 ProblemDetails. Business-rule exceptions keep their message, which is safe for clients to see; anything unexpected becomes a generic 500 with no message or stack trace, and the details go to the log.
+- Errors that are not exceptions (an unknown route, a wrong method) also come back as ProblemDetails through `UseStatusCodePages`. Malformed JSON gets a generic 400 message, so the parser's text, which can name internal types, is never shown. The security headers are added just before the response is sent, because the exception handler clears headers when it rewrites a response.
+<!-- TODO(owner): review wording. -->
 - Business-rule exceptions -> RFC 9457 ProblemDetails: invalid amount / same-account transfer 400, unknown account 404, insufficient funds 422, anything else a generic 500.
 
 ## Key decisions
