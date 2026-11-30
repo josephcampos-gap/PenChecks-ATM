@@ -1,7 +1,5 @@
 # Technical notes
 
-<!-- Skeleton: structure, diagram and bullet points only. TODO(owner): rewrite every section in your own words. -->
-
 ## Architecture
 
 ```
@@ -21,15 +19,11 @@ Controllers (`Controllers/`)
   - routing, binding, validation and response types are declared with attributes in one place, and `[ApiController]` returns 400 for bad requests without hand-written code (Minimal APIs have been catching up here, so this is not decisive);
   - it holds up as the code base grows: filters, versioning and shared conventions have a standard home as endpoints and developers multiply, and it is the style most .NET teams already maintain. This is about maintainability, not throughput. There is no meaningful performance difference at this size, and this app's real scaling limit is SQLite's single writer (see Limits).
 - Trade-off: more ceremony and more files than Minimal APIs, which have slightly less overhead (irrelevant at this size) and suit very small services. For a tiny service with a handful of endpoints and no shared filters I would consider Minimal APIs with endpoint groups.
-<!-- TODO(owner): review wording. -->
-
 
 Service (`Services/BankingService.cs`)
 - `BankingService` owns every money rule and every transaction. For each operation it validates the amount, opens the transaction, loads the account(s), checks the rules, updates the balances, appends the ledger rows and commits. It returns DTOs, so entities never leave the service. It is registered as scoped, so every request gets its own `DbContext`; requests are kept apart by the database write lock, not by shared state in the service.
 - Business-rule failures are thrown as domain exceptions (`InvalidAmountException`, `AccountNotFoundException`, `InsufficientFundsException`, `SameAccountTransferException`) that know nothing about HTTP.
 - Amount rules live in `Money`, which also converts between decimal dollars and whole cents. The cap is checked before multiplying by 100, so a huge value cannot overflow before it is rejected.
-<!-- TODO(owner): review wording. -->
-
 
 Persistence (`Data/AppDbContext.cs`, `Domain/`)
 - `AppDbContext` is the only code that knows about the database. It defines two entities, `Account` (name and balance in whole cents) and `LedgerEntry` (one row per movement), and puts the safety rules in the schema: `CHECK (BalanceCents >= 0)`, a foreign key from each ledger row to its account that cannot cascade deletes, and an index on `(AccountId, Id)` that serves the history query. The ledger `Type` is stored as text so it is readable in a database browser.
@@ -59,13 +53,9 @@ erDiagram
     }
 ```
 
-<!-- TODO(owner): review wording. -->
-
-
 Errors (`Errors/BankingExceptionHandler.cs`)
 - `BankingExceptionHandler` is the single place where exceptions become HTTP responses, written as RFC 9457 ProblemDetails. Business-rule exceptions keep their message, which is safe for clients to see; anything unexpected becomes a generic 500 with no message or stack trace, and the details go to the log.
 - Errors that are not exceptions (an unknown route, a wrong method) also come back as ProblemDetails through `UseStatusCodePages`. Malformed JSON gets a generic 400 message, so the parser's text, which can name internal types, is never shown. The security headers are added just before the response is sent, because the exception handler clears headers when it rewrites a response.
-<!-- TODO(owner): review wording. -->
 - Business-rule exceptions -> RFC 9457 ProblemDetails: invalid amount / same-account transfer 400, unknown account 404, insufficient funds 422, anything else a generic 500.
 
 ## Key decisions
@@ -95,7 +85,7 @@ validate amount -> BEGIN IMMEDIATE -> read account(s) -> check rules -> update b
                    (any exception: transaction disposed = ROLLBACK)
 ```
 
-**The problem.** If two requests read the same balance at the same time, both can pass the "enough funds?" check and both write. The result is a lost update or an overdraft. A single user can trigger this with a double click or two browser tabs.
+**The problem.** If two requests read the same balance at the same time, both can pass the "enough funds?" check and both write. The result is a lost update or an overdraft. The UI disables a form's submit button while its request is in flight, which stops a double click, but a single user can still trigger this with two browser tabs, two forms submitted at the same moment, or a direct API call.
 
 **The lock.** SQLite has no row locks, only one write lock for the whole database file. Each operation runs in a transaction that takes that lock *before* it reads the balance (`BEGIN IMMEDIATE`, which is what `Microsoft.Data.Sqlite` does by default). A second operation waits until the first commits or rolls back, so "read, check, write" can never interleave. I did not want to assume this, so `SqliteLockingTests` proves it: while one transaction is open a second one is blocked, and it proceeds as soon as the first commits. A deferred transaction would not lock until its first write, which is exactly the case that allows two withdrawals to read the same balance.
 
@@ -126,11 +116,6 @@ The weak points of this ledger design (seeded opening balances, append-only enfo
 
 **Tests.** `BankingServiceTests` (rules and rollback), `ConcurrencyTests` (total money unchanged, no negative balance, no lost update, and the ledger reconciles with the balances).
 
-<!-- Removed from the draft until verified: "Without the transaction (checked once, then reverted): 30 of 30 concurrent 50.00 withdrawals succeeded from a 1,000.00 balance; 50 deposits of 1.00 added only 2.00." Also unverified: the claim that EF Core enables WAL mode. -->
-
-<!-- TODO(owner): review wording; remove this comment and the one above when approved. -->
-
-
 ## Security measures
 
 The app has no login, so its security comes from how the API handles input, data and errors. Each measure below names the threat it addresses and where it lives.
@@ -150,9 +135,6 @@ The app has no login, so its security comes from how the API handles input, data
 | HTTPS redirection, and HSTS outside Development | Traffic read or modified in transit, downgrade to HTTP | `Program.cs` |
 | Swagger UI and the OpenAPI document only in Development | Exposing the API's shape in production | `Program.cs` |
 
-<!-- TODO(owner): review wording. -->
-
-
 **Deliberately out**
 
 | Item | Why it is out | What it leaves open | What I would add, and when |
@@ -161,10 +143,7 @@ The app has no login, so its security comes from how the API handles input, data
 | CSRF tokens | There are no cookies or sessions to ride on, so a malicious page has no credential to abuse. A cross-site page can only send form-style requests without a preflight, and the API accepts JSON bodies only. | It becomes a real risk if cookie-based login is added. | Anti-forgery tokens or `SameSite` cookies if that happens. |
 | Secrets management | There are no secrets: the SQLite connection string has no password and there are no keys or tokens. | Nothing to leak today. | A secret store (user-secrets locally, environment variables or a vault when deployed) once a MySQL password or any key exists. |
 | Rate limiting | Stretch tier, and there is one user. | Unlimited requests. The write lock serializes them but does not limit them. | ASP.NET Core's built-in rate limiter. Trigger: public exposure. |
-| Idempotency keys | Stretch tier. | A retry or a double click sends the same request twice and moves money twice. The lock prevents corruption, not duplicates. | An `Idempotency-Key` header stored on the ledger rows with a unique index on (operation id, account id); a repeated key returns the original result. Trigger: automatic retries from clients or networks. |
-
-<!-- TODO(owner): review wording. -->
-
+| Idempotency keys | Stretch tier. | The UI blocks a double click by disabling the button while a request is in flight, but nothing on the server stops a client retry, a second browser tab or a direct API call from sending the same request twice and moving money twice. The lock prevents corruption, not duplicates. | An `Idempotency-Key` header stored on the ledger rows with a unique index on (operation id, account id); a repeated key returns the original result. Trigger: automatic retries from clients or networks. |
 
 ## Patterns
 
@@ -190,9 +169,6 @@ The app has no login, so its security comes from how the API handles input, data
 | Result pattern | Return success or failure values instead of throwing | Failures are common, on a hot path, or must be explicit in signatures | Failures are rare, and exceptions keep the service linear with one handler. |
 | MediatR (mediator) | Requests dispatched to handlers, with shared pipeline behaviors | Many use cases that share cross-cutting behavior | There are five operations, and it would add indirection that hides the flow in a short exercise. |
 
-<!-- TODO(owner): review wording. -->
-
-
 ## Things I could have done better
 
 Known compromises in what I built, as opposed to the production changes in the next section. For each one: why it is like this, and how I would fix it.
@@ -206,18 +182,21 @@ Known compromises in what I built, as opposed to the production changes in the n
 | The HTTP layer has no automated tests | Tests cover the service layer. Status codes, ProblemDetails responses, CORS and the security headers were checked by hand during development. | Integration tests with `WebApplicationFactory` against a temporary database. |
 | No automated frontend tests | The brief scores the backend first and the UI is deliberately small; the forms were checked by hand. | Component tests (for example Vitest) for the forms and the error display. |
 | History is only the latest N | Latest 50 by default and 200 at most, with no filters, to keep the endpoint simple. | Cursor pagination on the ledger `Id`, plus an optional date or type filter. |
-
-<!-- TODO(owner): review wording and the "why" column; it must read as your own reasoning. -->
+| No `AGENTS.md` for AI tools | I planned a one-page `AGENTS.md` (architecture and business rules for AI assistants) as an optional step after the core, and dropped it for time. | Add `AGENTS.md` with the layering, the money rules and the "no repository" decision, so any AI tool working on the repo follows them. |
+| No commit or push guardrails | I planned git hooks and dropped them for time. Commit messages follow `<type>: description` and the tests were run before commits, but only by convention. | A `commit-msg` hook enforcing `<type>: description`, and a `pre-push` hook that runs `dotnet test` and checks the branch is rebased on `main`. Both are local and can be skipped with `--no-verify`, so real enforcement would be CI. A Claude Code hook could also block PR creation until the same checks pass. I did not build a skill because I found no real use for one. |
 
 ## What I would improve for production
 
-Each item with the trigger that would justify it. TODO(owner): rewrite.
-- MySQL / Postgres with `SELECT ... FOR UPDATE`, locking rows in a fixed order (by id) to avoid deadlocks. Trigger: concurrent writers beyond one SQLite file.
-- On MySQL, a stored procedure for the money movement (debit, credit and ledger rows in one call, with the `SELECT ... FOR UPDATE` locks inside it). Trigger: a real MySQL deployment. The API's database user would get only `EXECUTE` on it and no write access to the tables, which also closes the "append-only is only a convention" gap. Validation and HTTP mapping stay in the API. Cost: rules live in two places, the procedure must be versioned with migrations, and tests need a real MySQL.
-- Authentication and per-user accounts. Trigger: more than one user.
-- Idempotency keys on money operations. Trigger: retries from clients or networks (double submits).
-- Rate limiting. Trigger: public exposure.
-- CI/CD running the tests. Trigger: more than one contributor.
-- Docker image. Trigger: deployment beyond a developer machine.
-- Monitoring and structured logs. Trigger: running in production.
-- Migrations as a deploy step instead of on startup. Trigger: more than one API instance.
+Changes for running this for real, as opposed to the compromises in the previous section. Each one comes with the situation that would justify it.
+
+| Change | Trigger |
+|---|---|
+| MySQL (or Postgres) instead of SQLite, with `SELECT ... FOR UPDATE` row locks taken in a fixed order (by account id) so two opposite transfers cannot deadlock | More than one writer, or any real deployment |
+| On MySQL, a stored procedure for the money movement (debit, credit and ledger rows in one call, with the locks inside it). The API's database user gets only `EXECUTE` on it and no write access to the tables, which also closes the "append-only is only a convention" gap. Validation and HTTP mapping stay in the API. Cost: rules live in two places, the procedure must be versioned with the migrations, and tests need a real MySQL. | A real MySQL deployment |
+| Authentication, idempotency keys and rate limiting | See "Deliberately out" above for each trigger |
+| Migrations as a deploy step instead of on startup | More than one API instance (two instances starting together would both try to migrate) |
+| CI/CD that builds and runs the tests on every push | More than one contributor |
+| Docker image | Deployment beyond a developer machine |
+| Monitoring and structured logs | Running in production |
+| Database backups | Data that matters |
+
