@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import Card from 'primevue/card'
+import Message from 'primevue/message'
+import Select from 'primevue/select'
 import { formatMoney, getAccounts, type Account } from './api'
 import AmountForm from './components/AmountForm.vue'
 import TransferForm from './components/TransferForm.vue'
@@ -31,14 +34,14 @@ onMounted(loadAccounts)
 <template>
   <main>
     <h1>ATM</h1>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <Message v-if="error" severity="error">{{ error }}</Message>
 
     <template v-if="accounts.length">
       <section class="balances">
-        <div v-for="account in accounts" :key="account.id" class="balance">
-          <span>{{ account.name }}</span>
-          <strong>{{ formatMoney(account.balance) }}</strong>
-        </div>
+        <Card v-for="account in accounts" :key="account.id">
+          <template #subtitle>{{ account.name }}</template>
+          <template #title>{{ formatMoney(account.balance) }}</template>
+        </Card>
       </section>
 
       <section class="forms">
@@ -47,29 +50,28 @@ onMounted(loadAccounts)
         <TransferForm :accounts="accounts" @done="onOperationDone" />
       </section>
 
-      <section>
-        <h2>
-          History for
-          <select v-model.number="historyAccountId" aria-label="History account">
-            <option v-for="account in accounts" :key="account.id" :value="account.id">{{ account.name }}</option>
-          </select>
-        </h2>
-        <HistoryTable :account-id="historyAccountId" :refresh-key="refreshKey" />
-      </section>
+      <Card>
+        <template #title>
+          <div class="history-title">
+            History for
+            <Select v-model="historyAccountId" :options="accounts" option-label="name" option-value="id" aria-label="History account" />
+          </div>
+        </template>
+        <template #content>
+          <HistoryTable :account-id="historyAccountId" :refresh-key="refreshKey" />
+        </template>
+      </Card>
     </template>
   </main>
 </template>
 
 <style>
-body { font-family: system-ui, sans-serif; margin: 0; color: #222; }
-main { max-width: 900px; margin: 0 auto; padding: 1rem; }
-.balances { display: flex; gap: 1rem; }
-.balance { display: flex; flex-direction: column; padding: 1rem; border: 1px solid #ccc; border-radius: 6px; min-width: 10rem; }
-.forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-form { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem; border: 1px solid #ccc; border-radius: 6px; }
-form h2 { margin: 0; font-size: 1.1rem; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 0.4rem; border-bottom: 1px solid #eee; }
-.number { text-align: right; font-variant-numeric: tabular-nums; }
-.error { color: #b00020; margin: 0; }
+body { font-family: system-ui, sans-serif; margin: 0; background: var(--p-surface-100); color: var(--p-text-color); }
+/* Aura follows the OS dark mode by default, so the page background must follow it too. */
+@media (prefers-color-scheme: dark) { body { background: var(--p-surface-950); } }
+main { max-width: 960px; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
+h1 { margin: 0; }
+.balances, .forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+.form { display: flex; flex-direction: column; gap: 0.75rem; }
+.history-title { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 </style>
