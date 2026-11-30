@@ -15,8 +15,14 @@ Vue 3 SPA (Frontend/)  --HTTPS/JSON-->  ASP.NET Core Web API (Backend/Atm.Api)  
 ```
 
 Controllers (`Controllers/`)
-- TODO(owner): one paragraph.
-- `[ApiController]` rejects badly shaped requests with 400 before the action runs; actions are one line and contain no try/catch.
+- They do HTTP only: bind the request, call the service, return the result. `[ApiController]` rejects badly shaped requests with 400 before the action runs; actions are one line and contain no try/catch.
+- **Why Controllers and not Minimal APIs.** Both are fully supported in ASP.NET Core and either would work for these five endpoints, so this is a choice about structure, not capability. I chose Controllers because:
+  - responsibilities are split in a way that is easy to see: one controller per resource, and each action only routes, binds and returns. Rules and transactions live in the service and persistence in the `DbContext`, so a new endpoint has an obvious home and a reviewer can follow a request from top to bottom;
+  - routing, binding, validation and response types are declared with attributes in one place, and `[ApiController]` returns 400 for bad requests without hand-written code (Minimal APIs have been catching up here, so this is not decisive);
+  - it holds up as the code base grows: filters, versioning and shared conventions have a standard home as endpoints and developers multiply, and it is the style most .NET teams already maintain. This is about maintainability, not throughput. There is no meaningful performance difference at this size, and this app's real scaling limit is SQLite's single writer (see Limits).
+- Trade-off: more ceremony and more files than Minimal APIs, which have slightly less overhead (irrelevant at this size) and suit very small services. For a tiny service with a handful of endpoints and no shared filters I would consider Minimal APIs with endpoint groups.
+<!-- TODO(owner): review wording. -->
+
 
 Service (`Services/BankingService.cs`)
 - TODO(owner): one paragraph.
@@ -35,7 +41,8 @@ Errors (`Errors/BankingExceptionHandler.cs`)
 | Decision | Alternative | Why | Trade-off |
 |---|---|---|---|
 | Controller -> Service -> DbContext | Repository + Unit of Work classes | TODO(owner): DbContext already is both | TODO(owner) |
-| Controllers | Minimal APIs / vertical slices / CQRS-lite | TODO(owner): layers visible for review | TODO(owner) |
+| Controllers | Minimal APIs / vertical slices / CQRS-lite | Responsibilities are easy to see (one controller per resource); attributes give routing, binding and automatic 400s; scales with code size and team conventions | More ceremony and files; Minimal APIs are lighter for tiny services |
+| Stored balance + append-only ledger | Balance only; derived balance (SUM of entries); double-entry; event sourcing | Fast reads, CHECK on the balance, history and audit, reconcilable (see Money integrity) | Two things to keep consistent (one transaction); append-only is enforced by code, not by the database |
 | One `BankingService` | `AccountService` + `TransferService` | TODO(owner) | TODO(owner) |
 | SQLite file | MySQL / Postgres | TODO(owner): runs with `dotnet run` only | TODO(owner): one writer at a time |
 | Integer cents (`long`) | `decimal` column | TODO(owner): SQLite stores decimal as text (no safe SUM/ORDER BY/CHECK) | TODO(owner) |
@@ -48,7 +55,7 @@ Errors (`Errors/BankingExceptionHandler.cs`)
 
 ## Money integrity
 
-Flow (deposit, withdraw and transfer):
+Deposits, withdrawals and transfers all follow the same flow:
 
 ```
 validate amount -> BEGIN IMMEDIATE -> read account(s) -> check rules -> update balance(s)
@@ -56,12 +63,41 @@ validate amount -> BEGIN IMMEDIATE -> read account(s) -> check rules -> update b
                    (any exception: transaction disposed = ROLLBACK)
 ```
 
-- SQLite write lock: TODO(owner). Microsoft.Data.Sqlite starts transactions as `BEGIN IMMEDIATE`, so the lock is taken before the balance is read. Proven by `SqliteLockingTests` (also holds in WAL mode, which EF Core enables).
-- Without the transaction (checked once, then reverted): 30 of 30 concurrent 50.00 withdrawals succeeded from a 1,000.00 balance; 50 deposits of 1.00 added only 2.00.
-- `CHECK (BalanceCents >= 0)`: last line of defense against bugs in the code; it does not prevent lost updates (each lost update writes a valid, non-negative number).
-- Append-only ledger: no endpoint or service method updates or deletes `LedgerEntry` rows; a transfer writes `TransferOut` + `TransferIn` with a shared `TransferId`.
-- Amount validation: > 0, at most 2 decimals, at most 10,000.00, checked before the transaction starts.
-- Tests: `BankingServiceTests` (rules, rollback when the commit fails), `ConcurrencyTests` (total unchanged, no negative balance, no lost update, ledger reconciles with balances).
+**The problem.** If two requests read the same balance at the same time, both can pass the "enough funds?" check and both write. The result is a lost update or an overdraft. A single user can trigger this with a double click or two browser tabs.
+
+**The lock.** SQLite has no row locks, only one write lock for the whole database file. Each operation runs in a transaction that takes that lock *before* it reads the balance (`BEGIN IMMEDIATE`, which is what `Microsoft.Data.Sqlite` does by default). A second operation waits until the first commits or rolls back, so "read, check, write" can never interleave. I did not want to assume this, so `SqliteLockingTests` proves it: while one transaction is open a second one is blocked, and it proceeds as soon as the first commits. A deferred transaction would not lock until its first write, which is exactly the case that allows two withdrawals to read the same balance.
+
+**All or nothing.** The balance updates and the ledger rows are saved by a single `SaveChanges` inside that transaction. If anything throws before `CommitAsync`, disposing the transaction rolls everything back, so a transfer can never debit one account without crediting the other. `BankingServiceTests` covers this by making the commit fail and checking that both balances and the ledger are unchanged.
+
+**Safety nets.**
+- `CHECK (BalanceCents >= 0)` is the last line of defense against a bug in my code. It does not prevent lost updates, because a lost update still writes a valid, non-negative number. The lock does that job.
+- The ledger is append-only: no endpoint or service method updates or deletes a `LedgerEntry`. Each row stores `BalanceAfterCents`, and a transfer writes a `TransferOut` and a `TransferIn` row that share a `TransferId`.
+- The amount is validated (greater than 0, at most 2 decimals, at most 10,000.00) before the transaction opens, so invalid requests never take the lock.
+
+**Why a ledger, and which kind.** The brief asks for transaction history, so every movement has to be recorded, not only the current balance. These are the ways I know to model it:
+
+| Approach | What it is | PROS | CONS |
+|---|---|---|---|
+| Balance only | One mutable balance per account, no history | Simplest | No history or audit; cannot explain how a balance came to be |
+| Derived balance | No balance column; balance = SUM of all entries | One source of truth, cannot drift | Every read sums the table; a CHECK constraint cannot enforce "never negative" because it cannot see other rows |
+| **Stored balance + append-only ledger (my choice)** | A balance column on the account plus an immutable row per movement | Fast reads, the CHECK constraint works, history and audit for free, balance can be reconciled against the entries | Two things to keep consistent (one transaction solves this) |
+| Double-entry ledger | Every movement posts a debit and a credit that sum to zero, including to internal accounts such as "cash" | Standard in real banking; strongest audit and invariant (all entries sum to zero) | More tables and concepts; overkill for two accounts |
+| Event sourcing | Store only events and rebuild state by replaying them (usually with snapshots) | Full history, can replay any point in time | By far the most infrastructure; heavy for this scope |
+
+**Why the hybrid.** It is the smallest design that gives the app what it needs: fast balance reads, a "never negative" rule enforced by the database, and a history I can prove is consistent. The balance and the ledger rows are written in the same transaction, so they cannot drift apart, and `ConcurrencyTests` checks it: starting balance plus every ledger movement equals the stored balance.
+
+**What a ledger row holds.** Each row records the account, the `Type` (Deposit, Withdrawal, TransferIn or TransferOut), the `Amount` (always positive; the type says whether it adds or removes money), the `BalanceAfter` (the account's balance right after this movement), the time, and a `TransferId` shared by the two rows of a transfer. Reading the history is like reading a bank statement, and it is checkable: each row's `BalanceAfter` must equal the previous row's `BalanceAfter` plus or minus its `Amount`.
+
+The weak points of this ledger design (seeded opening balances, append-only enforced only by code, not double-entry) are listed with their fixes in [Things I could have done better](#things-i-could-have-done-better).
+
+**Limits.** Only one writer at a time, which is fine for a single-user simulator but would not scale. With MySQL or Postgres I would use row locks (`SELECT ... FOR UPDATE`) taken in a fixed order by id, so that a transfer A to B and one B to A cannot deadlock. SQLite cannot deadlock here, because there is only one lock and it is taken first.
+
+**Tests.** `BankingServiceTests` (rules and rollback), `ConcurrencyTests` (total money unchanged, no negative balance, no lost update, and the ledger reconciles with the balances).
+
+<!-- Removed from the draft until verified: "Without the transaction (checked once, then reverted): 30 of 30 concurrent 50.00 withdrawals succeeded from a 1,000.00 balance; 50 deposits of 1.00 added only 2.00." Also unverified: the claim that EF Core enables WAL mode. -->
+
+<!-- TODO(owner): review wording; remove this comment and the one above when approved. -->
+
 
 ## Security measures
 
@@ -93,6 +129,22 @@ Considered and not used (and the force that would justify each)
 - Outbox / domain events: TODO(owner) (notifications to other systems).
 - Result pattern: TODO(owner) (exceptions on a hot path).
 - MediatR: TODO(owner) (many handlers, cross-cutting pipelines).
+
+## Things I could have done better
+
+Known compromises in what I built, as opposed to the production changes in the next section. For each one: why it is like this, and how I would fix it.
+
+| Item | Why it is like this | How I would fix it |
+|---|---|---|
+| Opening balances bypass the ledger | The two accounts are seeded with 1,000.00 and 5,000.00 so the app is usable straight away. No ledger rows exist for those amounts, so reconciliation is "seed + movements" instead of "sum of entries" (`ConcurrencyTests` has to add the seed back). | Seed an opening-balance entry per account, or start both accounts at 0.00. Needs a new migration and about 15 test changes, so I left it. |
+| Append-only is only a convention | No endpoint or service method updates or deletes ledger rows, but the database would allow it. I kept the rules in the service layer, not in database objects. | A trigger that rejects UPDATE and DELETE on the ledger table, or restricted database permissions on MySQL or Postgres. |
+| Single-entry, not double-entry | A row has a `Type`, an `Amount` and a `BalanceAfter`, like a bank-statement line, but nothing offsets it: a deposit adds money to one account with no matching entry elsewhere. Double-entry posts a debit and a credit for every movement so all entries sum to zero. Only transfers have two linked rows (`TransferId`). | Internal accounts such as "cash" so every operation balances to zero, which also gives a stronger invariant to test. |
+| Consistency is only checked in tests | The ledger/balance reconciliation runs in `ConcurrencyTests`, not while the app runs. | A periodic reconciliation job or an admin endpoint that compares each balance with its ledger. |
+| The HTTP layer has no automated tests | Tests cover the service layer. Status codes, ProblemDetails responses, CORS and the security headers were checked by hand during development. | Integration tests with `WebApplicationFactory` against a temporary database. |
+| No automated frontend tests | The brief scores the backend first and the UI is deliberately small; the forms were checked by hand. | Component tests (for example Vitest) for the forms and the error display. |
+| History is only the latest N | Latest 50 by default and 200 at most, with no filters, to keep the endpoint simple. | Cursor pagination on the ledger `Id`, plus an optional date or type filter. |
+
+<!-- TODO(owner): review wording and the "why" column; it must read as your own reasoning. -->
 
 ## What I would improve for production
 
