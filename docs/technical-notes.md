@@ -133,34 +133,65 @@ The weak points of this ledger design (seeded opening balances, append-only enfo
 
 ## Security measures
 
-In place
-- Server-side validation of every input (request shape in controllers, business rules in the service).
-- EF Core only, no string-built SQL (parameterized by construction).
-- One transaction per money operation; DB CHECK constraint.
-- Append-only ledger.
-- RFC 9457 errors with no internal detail: unexpected errors return a generic 500 and are logged; malformed JSON returns a generic message.
-- CORS limited to `http://localhost:5173`, GET/POST only.
-- Headers on every response, including errors: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Content-Security-Policy`.
-- HTTPS redirection; HSTS outside Development.
-- Swagger UI and OpenAPI document only in Development.
+The app has no login, so its security comes from how the API handles input, data and errors. Each measure below names the threat it addresses and where it lives.
 
-Deliberately out
-- Authentication and authorization: TODO(owner) (single-user simulator).
-- CSRF tokens: TODO(owner) (JSON API, no cookies).
-- Secrets management: TODO(owner) (there are no secrets).
-- Rate limiting and idempotency keys: TODO(owner) (stretch tier).
+**In place**
+
+| Measure | Threat it addresses | Where |
+|---|---|---|
+| Server-side validation of every input: required fields, route ids as integers, `limit` between 1 and 200, amount greater than 0, at most 2 decimals, at most 10,000.00 | Bad or hostile input, tampering with amounts, overflow | `[ApiController]` and the DTO attributes (`Controllers/`, `Dtos/`); amount rules in `Money` and `BankingService` |
+| No hand-written SQL: EF Core only, so every value is sent as a parameter | SQL injection | `BankingService`, `AppDbContext` (there is no raw SQL anywhere in the code) |
+| One transaction per money operation, with the write lock taken first | Lost updates, overdrafts, half-finished transfers | `BankingService` (see Money integrity) |
+| `CHECK (BalanceCents >= 0)` | A bug in the code storing a negative balance | `AppDbContext` |
+| Append-only ledger: no code path updates or deletes entries | Tampering with history | `BankingService` (enforced by code only; see Things I could have done better) |
+| Errors as RFC 9457 ProblemDetails with no internal detail: business messages are shown, unexpected errors are a generic 500 (details only in the log), malformed JSON gets a generic message | Information disclosure (stack traces, internal type names) | `BankingExceptionHandler`, `Program.cs` |
+| CORS limited to `http://localhost:5173`, GET and POST, `Content-Type` header only | Other websites calling the API from a user's browser | `Program.cs` (origin from `Cors:FrontendOrigin`) |
+| Headers on every response, including errors: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Content-Security-Policy` | MIME sniffing, clickjacking, referrer leaks, script or content injection if a response were ever rendered as a page | `Program.cs` (Swagger UI is exempt from the CSP) |
+| HTTPS redirection, and HSTS outside Development | Traffic read or modified in transit, downgrade to HTTP | `Program.cs` |
+| Swagger UI and the OpenAPI document only in Development | Exposing the API's shape in production | `Program.cs` |
+
+<!-- TODO(owner): review wording. -->
+
+
+**Deliberately out**
+
+| Item | Why it is out | What it leaves open | What I would add, and when |
+|---|---|---|---|
+| Authentication and authorization | The brief asks for a single user with no login. | Anyone who can reach the API can use every account. Account ids are in the URL, so with several users this would be broken object-level authorization: each request would have to check that the account belongs to the caller. CORS only restricts browsers, not tools such as `curl`. | A login (for example OIDC, or ASP.NET Core Identity with JWT), accounts owned by a user, and an ownership check in the service. Trigger: more than one user. |
+| CSRF tokens | There are no cookies or sessions to ride on, so a malicious page has no credential to abuse. A cross-site page can only send form-style requests without a preflight, and the API accepts JSON bodies only. | It becomes a real risk if cookie-based login is added. | Anti-forgery tokens or `SameSite` cookies if that happens. |
+| Secrets management | There are no secrets: the SQLite connection string has no password and there are no keys or tokens. | Nothing to leak today. | A secret store (user-secrets locally, environment variables or a vault when deployed) once a MySQL password or any key exists. |
+| Rate limiting | Stretch tier, and there is one user. | Unlimited requests. The write lock serializes them but does not limit them. | ASP.NET Core's built-in rate limiter. Trigger: public exposure. |
+| Idempotency keys | Stretch tier. | A retry or a double click sends the same request twice and moves money twice. The lock prevents corruption, not duplicates. | An `Idempotency-Key` header stored on the ledger rows with a unique index on (operation id, account id); a repeated key returns the original result. Trigger: automatic retries from clients or networks. |
+
+<!-- TODO(owner): review wording. -->
+
 
 ## Patterns
 
-Used
-- Layered architecture, Dependency Injection, DTO, Service layer, Unit of Work (via `DbContext`), exception-to-ProblemDetails mapping, append-only ledger.
+**Used**
 
-Considered and not used (and the force that would justify each)
-- Repository: TODO(owner) (swappable persistence, heavy mocking).
-- CQRS: TODO(owner) (separate read/write scaling, reporting).
-- Outbox / domain events: TODO(owner) (notifications to other systems).
-- Result pattern: TODO(owner) (exceptions on a hot path).
-- MediatR: TODO(owner) (many handlers, cross-cutting pipelines).
+| Pattern | Where | Why |
+|---|---|---|
+| Layered architecture | Controllers, then `BankingService`, then `AppDbContext` | Separation of concerns: each layer has one reason to change. |
+| Dependency injection | Constructor injection; `AddScoped<BankingService>` and `AddDbContext` in `Program.cs` | Loose coupling: each request gets its own service and `DbContext`, and the tests build their own. |
+| DTO | `Dtos/BankingDtos.cs` | The API contract is separate from the entities, so entities never leave the service. |
+| Service layer | `BankingService` | Rules and transactions live in one place, not in controllers. |
+| Unit of Work (via `DbContext`) | `SaveChanges` inside an explicit transaction | All balance and ledger changes of one operation succeed or fail together. |
+| Exception-to-ProblemDetails mapping | `BankingExceptionHandler` | One place turns exceptions into standard HTTP errors. |
+| Append-only ledger | `LedgerEntry` | Auditable history (see Money integrity). |
+
+**Considered and not used**
+
+| Pattern | What it is | When I would use it | Why not here |
+|---|---|---|---|
+| Repository | An abstraction that hides how data is stored | Swapping the persistence technology, or keeping the domain free of EF types, or heavy mocking | `DbContext` already acts as repository and unit of work, and there is a single database. |
+| CQRS | Separate models for writing and reading | Reads and writes that scale or change differently, or heavy reporting | One small model serves both, and the history query is simple. |
+| Outbox / domain events | Record events in the same transaction and publish them later, reliably | Other systems must be told about transfers | There are no other consumers. |
+| Result pattern | Return success or failure values instead of throwing | Failures are common, on a hot path, or must be explicit in signatures | Failures are rare, and exceptions keep the service linear with one handler. |
+| MediatR (mediator) | Requests dispatched to handlers, with shared pipeline behaviors | Many use cases that share cross-cutting behavior | There are five operations, and it would add indirection that hides the flow in a short exercise. |
+
+<!-- TODO(owner): review wording. -->
+
 
 ## Things I could have done better
 
